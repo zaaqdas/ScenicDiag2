@@ -61,9 +61,13 @@ class MainActivity : AppCompatActivity() {
     private var isLive = false
     @Volatile
     private var isBusy = false
+    private var lastAlertTime = 0L
+
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
         try {
             setContentView(R.layout.activity_main)
 
@@ -369,14 +373,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-
     private fun updateDashboardCards(r: SensorReadings) {
         mainHandler.post {
             tvRpm.text = "${r.rpm} об/м"
-            // В нижней строчке первой карточки показываем АКБ и ДМРВ (расход воздуха)
             if (r.mafMg > 0) {
                 tvVolt.text = "АКБ:${r.voltage}V | ДМРВ:${r.mafMg}"
-                // Подсветка ДМРВ: если на оборотах >1500 воздух ниже 550 мг/ц — янтарный (возможен грязный ДМРВ)
                 val mafColor = if (r.rpm > 1800 && r.mafMg < 600) "#FBBF24" else "#38BDF8"
                 tvVolt.setTextColor(Color.parseColor(mafColor))
             } else {
@@ -401,6 +402,16 @@ class MainActivity : AppCompatActivity() {
                 Color.parseColor(if (r.coolantTemp > 102.0) "#EF4444" else if (r.coolantTemp > 75.0) "#34D399" else "#38BDF8")
             )
             tvTempFuel.text = String.format(Locale.US, "Топл: %.1f °C", r.fuelTemp)
+
+            val isOverheat = r.coolantTemp > 102.0
+            val isRailLow = !r.isDtiMode && r.rpm > 600 && r.railBar in 1..195
+            if ((isOverheat || isRailLow) && System.currentTimeMillis() - lastAlertTime > 5000L) {
+                lastAlertTime = System.currentTimeMillis()
+                try {
+                    val tg = android.media.ToneGenerator(android.media.AudioManager.STREAM_ALARM, 90)
+                    tg.startTone(android.media.ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 350)
+                } catch (_: Exception) {}
+            }
         }
     }
 

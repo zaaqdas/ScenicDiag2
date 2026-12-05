@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -25,6 +26,7 @@ class BlocksActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContentView(R.layout.activity_blocks)
 
         val root = findViewById<View>(R.id.blocksRoot)
@@ -50,11 +52,10 @@ class BlocksActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.btnBlockOther).setOnClickListener {
             activeBlock = null
-            tvBlockTitle.text = "Другие ЭБУ кузова (K-Line)"
-            showOtherEcusMenu()
+            tvBlockTitle.text = "Тесты механизмов и ЭБУ кузова"
+            showTestsAndOtherEcusMenu()
         }
 
-        // Сразу открываем первый блок (Топливная и Форсунки)
         selectEngineBlock(EcuBlockType.FUEL_INJECTORS)
     }
 
@@ -83,36 +84,87 @@ class BlocksActivity : AppCompatActivity() {
             }
         }
     }
-
-    private fun showOtherEcusMenu() {
+    private fun showTestsAndOtherEcusMenu() {
         containerBlockRows.removeAllViews()
-        val ecus = listOf(
-            "АБС / Тормозная система (ABS)" to "01",
-            "Подушки безопасности (Airbag)" to "2C",
-            "Центральный блок кузова (UCH / ЦКБС)" to "26",
-            "Приборная панель (Dashboard)" to "51"
+
+        val headerTests = TextView(this).apply {
+            text = "ТЕСТЫ МЕХАНИЗМОВ ДВИГАТЕЛЯ (ЗАЖИГАНИЕ ВКЛ, МОТОР ЗАГЛУШЕН)"
+            setTextColor(Color.parseColor("#FBBF24"))
+            textSize = 11f
+            setPadding(4, 4, 4, 12)
+        }
+        containerBlockRows.addView(headerTests)
+
+        val actuatorTests = listOf(
+            "Тест: Вентилятор радиатора (1-я скорость)" to "01",
+            "Тест: Вентилятор радиатора (2-я скорость)" to "02",
+            "Тест: Реле свечей накаливания" to "03",
+            "Тест: Клапан ЕГР (EGR)" to "04",
+            "Тест: Клапан управления турбиной (N75)" to "05"
         )
 
-        for ((name, addr) in ecus) {
+        for ((testName, actId) in actuatorTests) {
+            val btn = Button(this).apply {
+                text = testName
+                textSize = 13f
+                isAllCaps = false
+                setTextColor(Color.parseColor("#F8FAFC"))
+                setBackgroundColor(Color.parseColor("#0F766E"))
+                setPadding(24, 20, 24, 20)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, 0, 0, 12) }
+
+                setOnClickListener {
+                    val elm = AppSession.elm ?: return@setOnClickListener
+                    text = "Выполняем: $testName..."
+                    isEnabled = false
+                    executor.execute {
+                        val res = EcuBlocksManager.runActuatorTest(elm, testName, actId)
+                        mainHandler.post {
+                            text = res
+                            isEnabled = true
+                        }
+                    }
+                }
+            }
+            containerBlockRows.addView(btn)
+        }
+
+        val headerEcus = TextView(this).apply {
+            text = "ЧТЕНИЕ И РАСШИФРОВКА ОШИБОК ДРУГИХ БЛОКОВ"
+            setTextColor(Color.parseColor("#38BDF8"))
+            textSize = 11f
+            setPadding(4, 16, 4, 12)
+        }
+        containerBlockRows.addView(headerEcus)
+
+        val ecus = listOf(
+            Triple("АБС / Тормозная система (ABS)", "01", "ABS"),
+            Triple("Подушки безопасности (Airbag)", "2C", "AIRBAG"),
+            Triple("Центральный блок кузова (UCH / ЦКБС)", "26", "UCH")
+        )
+
+        for ((name, addr, category) in ecus) {
             val btn = Button(this).apply {
                 text = "Опросить: $name [адрес $addr]"
                 textSize = 13f
                 isAllCaps = false
                 setTextColor(Color.WHITE)
                 setBackgroundColor(Color.parseColor("#1E293B"))
-                setPadding(24, 24, 24, 24)
-                val lp = LinearLayout.LayoutParams(
+                setPadding(24, 20, 24, 20)
+                layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(0, 0, 0, 16) }
-                layoutParams = lp
+                ).apply { setMargins(0, 0, 0, 12) }
 
                 setOnClickListener {
                     val elm = AppSession.elm ?: return@setOnClickListener
                     text = "Сканируем $name..."
                     isEnabled = false
                     executor.execute {
-                        val res = EcuBlocksManager.scanSecondaryEcu(elm, name, addr)
+                        val res = EcuBlocksManager.scanSecondaryEcu(elm, name, addr, category)
                         mainHandler.post {
                             text = res
                             isEnabled = true
@@ -131,11 +183,10 @@ class BlocksActivity : AppCompatActivity() {
                 orientation = LinearLayout.VERTICAL
                 setBackgroundColor(Color.parseColor("#1E293B"))
                 setPadding(20, 14, 20, 14)
-                val lp = LinearLayout.LayoutParams(
+                layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { setMargins(0, 0, 0, 12) }
-                layoutParams = lp
             }
 
             val topRow = LinearLayout(this).apply {
@@ -174,7 +225,6 @@ class BlocksActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         activeBlock = null
-        // При возврате на Приборку возвращаем адрес ЭБУ двигателя 7A (если опрашивали АБС/Подушки)
         val elm = AppSession.elm
         if (elm != null && elm.isConnected) {
             executor.execute {
@@ -187,5 +237,3 @@ class BlocksActivity : AppCompatActivity() {
         executor.shutdown()
     }
 }
-
-

@@ -6,7 +6,7 @@ enum class EcuBlockType(val title: String) {
     FUEL_INJECTORS("1. Топливная и Форсунки"),
     TURBO_MAF_EGR("2. Турбина, ДМРВ и ЕГР"),
     START_PEDALS("3. Запуск, Педали и Электрика"),
-    OTHER_ECUS("4. Другие ЭБУ (АБС / Подушки / UCH)")
+    OTHER_ECUS("4. АБС / Подушки / UCH и Тесты")
 }
 
 data class BlockParamRow(
@@ -108,13 +108,16 @@ object EcuBlocksManager {
             }
 
             EcuBlockType.OTHER_ECUS -> {
-                rows.add(BlockParamRow("Внимание!", "Смена шины K-Line", "Нажмите на блок ниже для скана"))
+                rows.add(BlockParamRow("Режим", "Тесты и Кузовные ЭБУ", "Выберите действие ниже"))
             }
         }
         return rows
     }
 
-    fun scanSecondaryEcu(elm: ElmBluetoothManager, name: String, addrHex: String): String {
+    /**
+     * Опрос ошибок соседних блоков Renault (АБС, Подушки, ЦКБС) с расшифровкой по словарю
+     */
+    fun scanSecondaryEcu(elm: ElmBluetoothManager, name: String, addrHex: String, category: String): String {
         elm.sendFast("ATPC", 250)
         Thread.sleep(300)
         elm.sendFast("ATSP5", 300)
@@ -130,7 +133,28 @@ object EcuBlocksManager {
                 return "$name ($addrHex): блок не ответил на K-линии."
             }
         }
-        val dtc = elm.sendFast("17FF00", 800)
-        return "$name ($addrHex) на связи! Ответ по ошибкам: $dtc"
+        val dtcRaw = elm.sendFast("17FF00", 900)
+        val parsedLines = RenaultDiagnosticsData.parseDtcResponse(dtcRaw, category)
+        return "$name ($addrHex):\n" + parsedLines.joinToString("\n")
+    }
+
+    /**
+     * Тест исполнительных механизмов двигателя (KWP2000 сервис 30 - InputOutputControlByLocalIdentifier)
+     */
+    fun runActuatorTest(elm: ElmBluetoothManager, testName: String, actuatorIdHex: String): String {
+        elm.sendFast("ATPC", 200)
+        elm.sendFast("ATSP5", 250)
+        elm.sendFast("ATSH 82 ${elm.ecuAddr} F1", 200)
+        elm.sendFast(elm.activeSessionCmd, 600)
+        Thread.sleep(60)
+
+        // Запуск теста (30 <ID> 07 - кратковременная активация на 3-5 секунд)
+        val resp = elm.sendKwp("30${actuatorIdHex}07", 900).replace(" ", "").uppercase()
+        return when {
+            resp.contains("70") -> "$testName: АКТИВИРОВАНО! Прислушайтесь к щелчку/работе (3–5 сек)."
+            resp.contains("7F3022") -> "$testName: отклонено ЭБУ (условия не соблюдены — заглушите мотор, включите зажигание)."
+            resp.contains("7F3011") || resp.contains("7F3012") -> "$testName: команда не поддерживается этой прошивкой ЭБУ."
+            else -> "$testName: ответ ЭБУ -> $resp"
+        }
     }
 }
