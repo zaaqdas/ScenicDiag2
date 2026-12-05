@@ -56,7 +56,6 @@ object RenaultDecoder {
         val pos = byteIndex * 2
         return if (hex.length < pos + 2) 0 else hex.substring(pos, pos + 2).toIntOrNull(16) ?: 0
     }
-
     fun parseDci(
         prev: SensorReadings,
         volt: String,
@@ -72,19 +71,25 @@ object RenaultDecoder {
         val b3 = extractPayload(rawB3, "61B3")
         val ae = extractPayload(rawAE, "61AE")
 
-        // Обновляем только те значения, чьи пакеты пришли целиком (защита от мелькания в 0)
-        val rpm = if (b2.length >= 28) u16(b2, 6) else prev.rpm
-        val boost = if (b2.length >= 4) u16(b2, 0) / 3 else prev.boostMbar
-        val atm = if (b2.length >= 44) u16(b2, 10) / 3 else prev.atmMbar
-        val rail = if (b3.length >= 4) u16(b3, 0) / 10 else prev.railBar
-        val inj = if (b1.length >= 12) u16(b1, 2) / 100.0 else prev.injMg
+        // Разбираем пакет 61B2 ТОЛЬКО если он пришел целиком (не менее 44 символов = 22 байта)
+        val hasFullB2 = b2.length >= 44
+        val rpm = if (hasFullB2) u16(b2, 6) else prev.rpm
+        val boost = if (hasFullB2) u16(b2, 0) / 3 else prev.boostMbar
+        val atm = if (hasFullB2) u16(b2, 10) / 3 else prev.atmMbar
 
-        // ДМРВ (расход воздуха в мг/цикл): блок 21B0, слово 6 (масштаб / 2.5 -> ~450 мг/ц на ХХ)
+        // Давление в рампе (61B3)
+        val rail = if (b3.length >= 16) u16(b3, 0) / 10 else prev.railBar
+
+        // Цикловая подача топлива (61B1)
+        val inj = if (b1.length >= 16) u16(b1, 2) / 100.0 else prev.injMg
+
+        // Расход воздуха ДМРВ (61B0)
         val maf = if (b0.length >= 28) (u16(b0, 6) / 2.5).toInt() else prev.mafMg
 
-        // Температуры: 21AE, шкала (Значение * 0.1) - 40
-        val tCool = if (ae.length >= 8) (u16(ae, 1) * 0.1) - 40.0 else prev.coolantTemp
-        val tFuel = if (ae.length >= 12) (u16(ae, 2) * 0.1) - 40.0 else prev.fuelTemp
+        // Температуры (61AE): Слово 0 = ОЖ, Слово 1 = Топливо (Слово 2 = Воздух на впуске)
+        val hasFullAE = ae.length >= 12
+        val tCool = if (hasFullAE) (u16(ae, 0) * 0.1) - 40.0 else prev.coolantTemp
+        val tFuel = if (hasFullAE) (u16(ae, 1) * 0.1) - 40.0 else prev.fuelTemp
 
         return SensorReadings(
             rpm = rpm,
@@ -99,6 +104,7 @@ object RenaultDecoder {
             isDtiMode = false
         )
     }
+
 
     fun parseDti(prev: SensorReadings, volt: String, raw01: String): SensorReadings {
         val d = extractPayload(raw01, "6101")

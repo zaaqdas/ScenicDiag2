@@ -23,6 +23,8 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import java.util.Locale
 import java.util.concurrent.Executors
+import android.content.Intent
+
 
 class MainActivity : AppCompatActivity() {
 
@@ -77,6 +79,8 @@ class MainActivity : AppCompatActivity() {
 
             val btManager = getSystemService(BLUETOOTH_SERVICE) as BluetoothManager
             elmManager = ElmBluetoothManager(btManager.adapter) { msg -> log(msg) }
+            AppSession.elm = elmManager
+
 
             requestBtPermissions()
             setupListeners()
@@ -91,6 +95,7 @@ class MainActivity : AppCompatActivity() {
             setContentView(errView)
         }
     }
+
 
     private fun initViews() {
         tvStatusBadge = findViewById(R.id.tvStatusBadge)
@@ -141,6 +146,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupListeners() {
+        findViewById<Button>(R.id.btnOpenBlocks).setOnClickListener {
+            if (isLive) toggleLive()
+            startActivity(Intent(this, BlocksActivity::class.java))
+        }
         btnConnect.setOnClickListener {
             if (!elmManager.isConnected) startConnect() else stopConnect()
         }
