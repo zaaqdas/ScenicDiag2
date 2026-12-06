@@ -9,6 +9,7 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -23,6 +24,8 @@ class BlocksActivity : AppCompatActivity() {
 
     @Volatile
     private var activeBlock: EcuBlockType? = null
+    @Volatile
+    private var activeJsonFile: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -52,7 +55,8 @@ class BlocksActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.btnBlockOther).setOnClickListener {
             activeBlock = null
-            tvBlockTitle.text = "Тесты механизмов и ЭБУ кузова"
+            activeJsonFile = null
+            tvBlockTitle.text = "Тесты Clip (30xx) и ЭБУ"
             showTestsAndOtherEcusMenu()
         }
 
@@ -60,6 +64,7 @@ class BlocksActivity : AppCompatActivity() {
     }
 
     private fun selectEngineBlock(block: EcuBlockType) {
+        activeJsonFile = null
         val elm = AppSession.elm
         if (elm == null || !elm.isConnected) {
             tvBlockTitle.text = "Нет связи с авто!"
@@ -84,11 +89,28 @@ class BlocksActivity : AppCompatActivity() {
             }
         }
     }
+
     private fun showTestsAndOtherEcusMenu() {
         containerBlockRows.removeAllViews()
 
+        val btnDdtJson = Button(this).apply {
+            text = "📂 Читать параметры из базы DDT2000 (JSON)"
+            textSize = 13f
+            isAllCaps = false
+            setTextColor(Color.parseColor("#0F172A"))
+            setBackgroundColor(Color.parseColor("#38BDF8"))
+            setPadding(24, 22, 24, 22)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, 16) }
+
+            setOnClickListener { openDdtJsonSelector() }
+        }
+        containerBlockRows.addView(btnDdtJson)
+
         val headerTests = TextView(this).apply {
-            text = "ТЕСТЫ МЕХАНИЗМОВ ДВИГАТЕЛЯ (ЗАЖИГАНИЕ ВКЛ, МОТОР ЗАГЛУШЕН)"
+            text = "ЗАВОДСКИЕ ТЕСТЫ CLIP (ЗАЖИГАНИЕ ВКЛ, МОТОР ЗАГЛУШЕН)"
             setTextColor(Color.parseColor("#FBBF24"))
             textSize = 11f
             setPadding(4, 4, 4, 12)
@@ -96,32 +118,38 @@ class BlocksActivity : AppCompatActivity() {
         containerBlockRows.addView(headerTests)
 
         val actuatorTests = listOf(
-            "Тест: Вентилятор радиатора (1-я скорость)" to "01",
-            "Тест: Вентилятор радиатора (2-я скорость)" to "02",
-            "Тест: Реле свечей накаливания" to "03",
-            "Тест: Клапан ЕГР (EGR)" to "04",
-            "Тест: Клапан управления турбиной (N75)" to "05"
+            "AC038: Вентилятор радиатора (1-я скорость)" to "30D40003",
+            "AC039: Вентилятор радиатора (2-я скорость)" to "30D50003",
+            "AC037: Реле свечей накаливания" to "30D90005",
+            "AC036: Клапан ЕГР (EGR)" to "30D20010",
+            "AC004: Клапан управления турбиной (N75)" to "30E70010",
+            "AC035: Регулятор давления ТНВД (DRV)" to "30EA0010",
+            "AC034: Подкачивающий насос в баке" to "30E80005",
+            "AC063: Подогреватель ОЖ №1 (Термоплунжер)" to "30E00002",
+            "AC064: Подогреватель ОЖ №2 (Термоплунжер)" to "30E10002",
+            "AC031: Подогреватель ОЖ №3 (Термоплунжер)" to "30DC0002",
+            "AC067: Заслонка впуска (глушилка)" to "30EC0003"
         )
 
-        for ((testName, actId) in actuatorTests) {
+        for ((testName, fullCmd) in actuatorTests) {
             val btn = Button(this).apply {
                 text = testName
                 textSize = 13f
                 isAllCaps = false
                 setTextColor(Color.parseColor("#F8FAFC"))
                 setBackgroundColor(Color.parseColor("#0F766E"))
-                setPadding(24, 20, 24, 20)
+                setPadding(24, 18, 24, 18)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(0, 0, 0, 12) }
+                ).apply { setMargins(0, 0, 0, 10) }
 
                 setOnClickListener {
                     val elm = AppSession.elm ?: return@setOnClickListener
                     text = "Выполняем: $testName..."
                     isEnabled = false
                     executor.execute {
-                        val res = EcuBlocksManager.runActuatorTest(elm, testName, actId)
+                        val res = EcuBlocksManager.runActuatorTest(elm, testName, fullCmd)
                         mainHandler.post {
                             text = res
                             isEnabled = true
@@ -131,7 +159,6 @@ class BlocksActivity : AppCompatActivity() {
             }
             containerBlockRows.addView(btn)
         }
-
         val headerEcus = TextView(this).apply {
             text = "ЧТЕНИЕ И РАСШИФРОВКА ОШИБОК ДРУГИХ БЛОКОВ"
             setTextColor(Color.parseColor("#38BDF8"))
@@ -153,11 +180,11 @@ class BlocksActivity : AppCompatActivity() {
                 isAllCaps = false
                 setTextColor(Color.WHITE)
                 setBackgroundColor(Color.parseColor("#1E293B"))
-                setPadding(24, 20, 24, 20)
+                setPadding(24, 18, 24, 18)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(0, 0, 0, 12) }
+                ).apply { setMargins(0, 0, 0, 10) }
 
                 setOnClickListener {
                     val elm = AppSession.elm ?: return@setOnClickListener
@@ -173,6 +200,54 @@ class BlocksActivity : AppCompatActivity() {
                 }
             }
             containerBlockRows.addView(btn)
+        }
+    }
+
+    private fun openDdtJsonSelector() {
+        val jsonFiles = assets.list("")?.filter { it.endsWith(".json", ignoreCase = true) } ?: emptyList()
+        if (jsonFiles.isEmpty()) {
+            tvBlockTitle.text = "Папка assets пуста"
+            renderRows(listOf(BlockParamRow("Ошибка", "Нет .json файлов", "Положите файл из V5ecu в app/src/main/assets", true)))
+            return
+        }
+        if (jsonFiles.size == 1) {
+            startDdtJsonLive(jsonFiles[0])
+        } else {
+            AlertDialog.Builder(this)
+                .setTitle("Выберите файл ЭБУ (DDT2000)")
+                .setItems(jsonFiles.toTypedArray()) { _, which ->
+                    startDdtJsonLive(jsonFiles[which])
+                }
+                .show()
+        }
+    }
+
+    private fun startDdtJsonLive(fileName: String) {
+        val elm = AppSession.elm
+        if (elm == null || !elm.isConnected) {
+            tvBlockTitle.text = "Нет связи с авто!"
+            return
+        }
+
+        val params = DdtJsonParser.loadParametersFromAsset(this, fileName)
+        if (params.isEmpty()) {
+            tvBlockTitle.text = "Нет читаемых параметров"
+            renderRows(listOf(BlockParamRow("Файл: $fileName", "0 параметров", "В файле нет запросов 21xx / 22xx", true)))
+            return
+        }
+
+        activeBlock = null
+        activeJsonFile = fileName
+        tvBlockTitle.text = "JSON: ${fileName.removeSuffix(".json")}"
+
+        executor.execute {
+            elm.sendFast("ATSH 82 ${elm.ecuAddr} F1", 150)
+            Thread.sleep(50)
+            while (activeJsonFile == fileName && elm.isConnected) {
+                val rows = EcuBlocksManager.readFromDdtJson(elm, params)
+                mainHandler.post { renderRows(rows) }
+                Thread.sleep(250)
+            }
         }
     }
 
@@ -225,6 +300,7 @@ class BlocksActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         activeBlock = null
+        activeJsonFile = null
         val elm = AppSession.elm
         if (elm != null && elm.isConnected) {
             executor.execute {

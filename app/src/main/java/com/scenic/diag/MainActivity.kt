@@ -7,6 +7,7 @@ import android.bluetooth.BluetoothManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
@@ -15,6 +16,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.*
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -23,8 +25,6 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import java.util.Locale
 import java.util.concurrent.Executors
-import android.content.Intent
-
 
 class MainActivity : AppCompatActivity() {
 
@@ -63,11 +63,9 @@ class MainActivity : AppCompatActivity() {
     private var isBusy = false
     private var lastAlertTime = 0L
 
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         try {
             setContentView(R.layout.activity_main)
 
@@ -85,11 +83,15 @@ class MainActivity : AppCompatActivity() {
             elmManager = ElmBluetoothManager(btManager.adapter) { msg -> log(msg) }
             AppSession.elm = elmManager
 
-
             requestBtPermissions()
             setupListeners()
+            tvStatusBadge.setOnClickListener {
+                requestBtPermissions()
+                fillSpinner()
+                Toast.makeText(this, "Список Bluetooth обновлен", Toast.LENGTH_SHORT).show()
+            }
+
         } catch (e: Exception) {
-            // Если что-то пошло не так при запуске — выводим ошибку прямо на экран вместо вылета
             val errView = TextView(this).apply {
                 text = "ОШИБКА ЗАПУСКА:\n${e.stackTraceToString()}"
                 setTextColor(Color.RED)
@@ -99,7 +101,6 @@ class MainActivity : AppCompatActivity() {
             setContentView(errView)
         }
     }
-
 
     private fun initViews() {
         tvStatusBadge = findViewById(R.id.tvStatusBadge)
@@ -125,6 +126,7 @@ class MainActivity : AppCompatActivity() {
         etCmd = findViewById(R.id.etCmd)
         btnSend = findViewById(R.id.btnSend)
     }
+
     private fun createWhiteSpinnerAdapter(items: List<String>): ArrayAdapter<String> {
         return object : ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, items) {
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
@@ -148,12 +150,12 @@ class MainActivity : AppCompatActivity() {
     private fun setupProfileSpinner() {
         spinnerProfile.adapter = createWhiteSpinnerAdapter(profiles.map { it.title })
     }
-
     private fun setupListeners() {
         findViewById<Button>(R.id.btnOpenBlocks).setOnClickListener {
             if (isLive) toggleLive()
             startActivity(Intent(this, BlocksActivity::class.java))
         }
+
         btnConnect.setOnClickListener {
             if (!elmManager.isConnected) startConnect() else stopConnect()
         }
@@ -198,90 +200,116 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("MissingPermission")
     private fun fillSpinner() {
         deviceList.clear()
-        deviceList.addAll(elmManager.getPairedDevices())
+        val paired = elmManager.getPairedDevices()
+        deviceList.addAll(paired)
+
         val names = mutableListOf<String>()
         var selIdx = 0
         deviceList.forEachIndexed { idx, dev ->
-            names.add("${dev.name ?: "ELM327"} (${dev.address})")
-            if (dev.address == "00:10:CC:4F:36:03" || dev.name?.contains("OBD", true) == true) selIdx = idx
+            val devName = try { dev.name } catch (_: Exception) { null } ?: "ELM327"
+            names.add("$devName (${dev.address})")
+            if (dev.address == "00:10:CC:4F:36:03" || devName.contains("OBD", true)) selIdx = idx
         }
-        if (names.isEmpty()) names.add("Нет устройств BT")
+
+        if (names.isEmpty()) {
+            names.add("Нет BT (нажмите для поиска / проверьте права)")
+        }
         spinnerDevices.adapter = createWhiteSpinnerAdapter(names)
         if (deviceList.isNotEmpty()) spinnerDevices.setSelection(selIdx)
     }
 
+    private fun showWaitCountdown(label: String, seconds: Int) {
+        Thread {
+            for (sec in seconds downTo 1) {
+                mainHandler.post {
+                    tvStatusBadge.text = "⏳ $label $sec..."
+                    tvStatusBadge.setBackgroundColor(Color.parseColor("#B45309"))
+                    tvStatusBadge.setTextColor(Color.WHITE)
+                }
+                Thread.sleep(1000)
+            }
+            mainHandler.post {
+                if (elmManager.isConnected) {
+                    tvStatusBadge.text = "● ONLINE"
+                    tvStatusBadge.setBackgroundColor(Color.parseColor("#065F46"))
+                    tvStatusBadge.setTextColor(Color.parseColor("#34D399"))
+                } else {
+                    tvStatusBadge.text = "● ОТКЛ"
+                    tvStatusBadge.setBackgroundColor(Color.parseColor("#334155"))
+                    tvStatusBadge.setTextColor(Color.parseColor("#94A3B8"))
+                }
+            }
+        }.start()
+    }
+
     private fun startConnect() {
-        if (deviceList.isEmpty()) {
-            fillSpinner()
-            if (deviceList.isEmpty()) return
-        }
+        if (deviceList.isEmpty() || isBusy) return
         val dev = deviceList[spinnerDevices.selectedItemPosition]
-        val selectedProfile = profiles[spinnerProfile.selectedItemPosition]
+        val prof = profiles[spinnerProfile.selectedItemPosition]
+
+        isBusy = true
         btnConnect.isEnabled = false
-        setBadge("● ПОИСК...", "#FBBF24", "#334155")
+        showWaitCountdown("Ждите", 4)
 
         executor.execute {
-            val (ok, volt) = elmManager.connectAndInit(dev, selectedProfile)
-            mainHandler.post {
-                btnConnect.isEnabled = true
-                if (ok) {
-                    setBadge("● ONLINE", "#10B981", "#064E3B")
-                    btnConnect.text = "Откл"
-                    btnConnect.setBackgroundColor(Color.parseColor("#475569"))
-                    setButtonsEnabled(true)
-                    tvVolt.text = "АКБ: $volt"
-                    startKeepAlive()
-                } else {
-                    setBadge("● ОШИБКА", "#F87171", "#450A0A")
+            try {
+                val (ok, volt) = elmManager.connectAndInit(dev, prof)
+                mainHandler.post {
+                    btnConnect.isEnabled = true
+                    if (ok) {
+                        tvStatusBadge.text = "● ONLINE"
+                        tvStatusBadge.setBackgroundColor(Color.parseColor("#065F46"))
+                        tvStatusBadge.setTextColor(Color.parseColor("#34D399"))
+                        btnConnect.text = "Откл"
+                        btnConnect.setBackgroundColor(Color.parseColor("#DC2626"))
+                        tvVolt.text = "АКБ: ${volt.replace("V", "", true).trim()} В"
+                        setControlsEnabled(true)
+                        startKeepAlive()
+                    } else {
+                        tvStatusBadge.text = "● ОШИБКА"
+                        tvStatusBadge.setBackgroundColor(Color.parseColor("#7F1D1D"))
+                        tvStatusBadge.setTextColor(Color.parseColor("#FCA5A5"))
+                    }
                 }
+            } finally {
+                isBusy = false
             }
         }
     }
 
     private fun stopConnect() {
         isLive = false
-        isBusy = false
-        btnConnect.isEnabled = false
-        executor.execute {
-            elmManager.disconnect()
-            mainHandler.post {
-                setBadge("● ОТКЛ", "#94A3B8", "#334155")
-                btnConnect.isEnabled = true
-                btnConnect.text = "Подключить"
-                btnConnect.setBackgroundColor(Color.parseColor("#0284C7"))
-                btnLive.text = "Живой опрос"
-                setButtonsEnabled(false)
-                log("Соединение закрыто.")
-            }
-        }
+        btnLive.text = "Живой опрос"
+        btnLive.setBackgroundColor(Color.parseColor("#10B981"))
+        elmManager.disconnect()
+        tvStatusBadge.text = "● ОТКЛ"
+        tvStatusBadge.setBackgroundColor(Color.parseColor("#334155"))
+        tvStatusBadge.setTextColor(Color.parseColor("#94A3B8"))
+        btnConnect.text = "Подключить"
+        btnConnect.setBackgroundColor(Color.parseColor("#0284C7"))
+        setControlsEnabled(false)
+        log("Отключено от адаптера.")
     }
 
-    private fun setButtonsEnabled(enabled: Boolean) {
+    private fun setControlsEnabled(enabled: Boolean) {
         btnLive.isEnabled = enabled
         btnReadDtc.isEnabled = enabled
         btnClearDtc.isEnabled = enabled
         btnScanNew.isEnabled = enabled
     }
 
-    private fun setBadge(text: String, textColor: String, bgColor: String) {
-        tvStatusBadge.text = text
-        tvStatusBadge.setTextColor(Color.parseColor(textColor))
-        tvStatusBadge.setBackgroundColor(Color.parseColor(bgColor))
-    }
-
     private fun startKeepAlive() {
-        mainHandler.postDelayed(object : Runnable {
-            override fun run() {
-                if (!elmManager.isConnected) return
-                if (!isLive && !isBusy) {
-                    executor.execute {
+        Thread {
+            while (elmManager.isConnected) {
+                try {
+                    Thread.sleep(2500)
+                    if (elmManager.isConnected && !isLive && !isBusy) {
                         if (elmManager.isStandardObd) elmManager.sendFast("0100", 300)
-                        else elmManager.sendKwp("3E", 400)
+                        else elmManager.sendKwp("3E", 300)
                     }
-                }
-                mainHandler.postDelayed(this, 2500)
+                } catch (_: Exception) {}
             }
-        }, 2500)
+        }.start()
     }
     private fun toggleLive() {
         if (!elmManager.isConnected) return
@@ -294,78 +322,81 @@ class MainActivity : AppCompatActivity() {
             executor.execute {
                 try {
                     if (!elmManager.isStandardObd) {
-                        // Обновляем сессию и жестко задаем заголовок 2 байта (82)
                         elmManager.sendKwp(elmManager.activeSessionCmd, 600)
                         Thread.sleep(60)
                         elmManager.sendFast("ATSH 82 ${elmManager.ecuAddr} F1", 200)
-                        Thread.sleep(60)
+                        Thread.sleep(50)
                     }
 
                     var cycle = 0
+                    var emptyStreak = 0
                     var cachedVolt = "---"
                     var cachedAE = ""
                     var lastReadings = SensorReadings()
 
                     while (isLive && elmManager.isConnected) {
-                        // Медленные параметры (АКБ и температуры) читаем раз в 8 циклов
                         if (cycle % 8 == 0) {
-                            cachedVolt = elmManager.sendFast("ATRV", 300).replace("V", "", true).trim()
-                            Thread.sleep(60)
-                            if (elmManager.activeProfile == CarProfile.SCENIC_DCI_2001 ||
-                                (elmManager.activeProfile == CarProfile.AUTO_UNIVERSAL && !elmManager.isStandardObd && elmManager.ecuAddr == "7A")
-                            ) {
-                                cachedAE = elmManager.sendFast("21AE", 500)
-                                if (cycle == 0) log("LIVE 21AE -> $cachedAE")
-                                Thread.sleep(60)
+                            cachedVolt = elmManager.sendFast("ATRV", 250).replace("V", "", true).trim()
+                            Thread.sleep(50)
+                            if (!elmManager.isStandardObd) {
+                                elmManager.sendFast("ATSH 82 ${elmManager.ecuAddr} F1", 150)
+                                Thread.sleep(40)
+                                if (elmManager.activeProfile == CarProfile.SCENIC_DCI_2001 ||
+                                    (elmManager.activeProfile == CarProfile.AUTO_UNIVERSAL && elmManager.ecuAddr == "7A")
+                                ) {
+                                    cachedAE = elmManager.sendFast("21AE", 450)
+                                    Thread.sleep(50)
+                                }
                             }
                         }
 
-                        lastReadings = when {
-                            elmManager.isStandardObd -> {
-                                val r0C = RenaultDecoder.extractPayload(elmManager.sendFast("010C", 350), "410C")
-                                Thread.sleep(50)
-                                val r05 = RenaultDecoder.extractPayload(elmManager.sendFast("0105", 350), "4105")
-                                Thread.sleep(50)
-                                val r0B = RenaultDecoder.extractPayload(elmManager.sendFast("010B", 350), "410B")
-                                Thread.sleep(50)
-                                val r10 = RenaultDecoder.extractPayload(elmManager.sendFast("0110", 350), "4110")
+                        if (elmManager.isStandardObd) {
+                            val r0C = RenaultDecoder.extractPayload(elmManager.sendFast("010C", 300), "410C")
+                            Thread.sleep(40)
+                            val r05 = RenaultDecoder.extractPayload(elmManager.sendFast("0105", 300), "4105")
+                            Thread.sleep(40)
+                            val r0B = RenaultDecoder.extractPayload(elmManager.sendFast("010B", 300), "410B")
+                            Thread.sleep(40)
+                            val r10 = RenaultDecoder.extractPayload(elmManager.sendFast("0110", 300), "4110")
 
-                                SensorReadings(
-                                    rpm = if (r0C.length >= 4) RenaultDecoder.u16(r0C, 0) / 4 else lastReadings.rpm,
-                                    voltage = cachedVolt.ifEmpty { lastReadings.voltage },
-                                    mafMg = if (r10.length >= 4) RenaultDecoder.u16(r10, 0) / 100 else lastReadings.mafMg,
-                                    boostMbar = if (r0B.length >= 2) RenaultDecoder.u8(r0B, 0) * 10 else lastReadings.boostMbar,
-                                    coolantTemp = if (r05.length >= 2) (RenaultDecoder.u8(r05, 0) - 40).toDouble() else lastReadings.coolantTemp
-                                )
-                            }
-                            elmManager.activeProfile == CarProfile.SCENIC_DTI_1999 -> {
-                                val r01 = elmManager.sendFast("2101", 500)
-                                if (cycle == 0) log("LIVE 2101 -> $r01")
-                                RenaultDecoder.parseDti(lastReadings, cachedVolt, r01)
-                            }
-                            else -> {
-                                // Надежный опрос 1.9 dCi (EDC15C3) с таймаутом 500 мс на каждый блок
-                                val rB2 = elmManager.sendFast("21B2", 500)
-                                Thread.sleep(60)
-                                val rB3 = elmManager.sendFast("21B3", 500)
-                                Thread.sleep(60)
-                                val rB1 = elmManager.sendFast("21B1", 500)
-                                Thread.sleep(60)
-                                val rB0 = elmManager.sendFast("21B0", 500)
+                            lastReadings = SensorReadings(
+                                rpm = if (r0C.length >= 4) RenaultDecoder.u16(r0C, 0) / 4 else lastReadings.rpm,
+                                voltage = cachedVolt.ifEmpty { lastReadings.voltage },
+                                mafMg = if (r10.length >= 4) RenaultDecoder.u16(r10, 0) / 100 else lastReadings.mafMg,
+                                boostMbar = if (r0B.length >= 2) RenaultDecoder.u8(r0B, 0) * 10 else lastReadings.boostMbar,
+                                coolantTemp = if (r05.length >= 2) (RenaultDecoder.u8(r05, 0) - 40).toDouble() else lastReadings.coolantTemp
+                            )
+                        } else if (elmManager.activeProfile == CarProfile.SCENIC_DTI_1999) {
+                            val r01 = elmManager.sendFast("2101", 450)
+                            lastReadings = RenaultDecoder.parseDti(lastReadings, cachedVolt, r01)
+                        } else {
+                            val rB2 = elmManager.sendFast("21B2", 450)
+                            Thread.sleep(55)
+                            val rB3 = elmManager.sendFast("21B3", 450)
+                            Thread.sleep(55)
+                            val rB1 = elmManager.sendFast("21B1", 450)
+                            Thread.sleep(55)
+                            val rB0 = elmManager.sendFast("21B0", 450)
 
-                                if (cycle == 0) {
-                                    log("LIVE 21B2 -> $rB2")
-                                    log("LIVE 21B3 -> $rB3")
-                                    log("LIVE 21B0 -> $rB0")
+                            if (!rB2.contains("61B2")) {
+                                emptyStreak++
+                                if (emptyStreak >= 3) {
+                                    emptyStreak = 0
+                                    showWaitCountdown("Ждите", 2)
+                                    elmManager.sendKwp(elmManager.activeSessionCmd, 600)
+                                    Thread.sleep(50)
+                                    elmManager.sendFast("ATSH 82 ${elmManager.ecuAddr} F1", 150)
                                 }
-
-                                RenaultDecoder.parseDci(lastReadings, cachedVolt, rB0, rB1, rB2, rB3, cachedAE)
+                            } else {
+                                emptyStreak = 0
                             }
+
+                            lastReadings = RenaultDecoder.parseDci(lastReadings, cachedVolt, rB0, rB1, rB2, rB3, cachedAE)
                         }
 
                         updateDashboardCards(lastReadings)
                         cycle++
-                        Thread.sleep(80)
+                        Thread.sleep(70)
                     }
                 } finally {
                     isBusy = false
@@ -373,6 +404,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+
     private fun updateDashboardCards(r: SensorReadings) {
         mainHandler.post {
             tvRpm.text = "${r.rpm} об/м"
@@ -395,13 +427,13 @@ class MainActivity : AppCompatActivity() {
             tvInj.text = String.format(Locale.US, "Подача: %.2f мг/ц", r.injMg)
 
             tvBoost.text = "${r.boostMbar} мбар"
-            tvAtm.text = "Атм: ${r.atmMbar} мбар"
+            tvAtm.text = "Цель: ${r.boostTargetMbar} мбар"
 
             tvTempCoolant.text = String.format(Locale.US, "ОЖ: %.1f °C", r.coolantTemp)
             tvTempCoolant.setTextColor(
                 Color.parseColor(if (r.coolantTemp > 102.0) "#EF4444" else if (r.coolantTemp > 75.0) "#34D399" else "#38BDF8")
             )
-            tvTempFuel.text = String.format(Locale.US, "Топл: %.1f °C", r.fuelTemp)
+            tvTempFuel.text = String.format(Locale.US, "Топл:%.0f° | Воз:%.1f°", r.fuelTemp, r.airTemp)
 
             val isOverheat = r.coolantTemp > 102.0
             val isRailLow = !r.isDtiMode && r.rpm > 600 && r.railBar in 1..195
@@ -420,36 +452,30 @@ class MainActivity : AppCompatActivity() {
         executor.execute {
             isBusy = true
             try {
-                log("--- Чтение ошибок (${elmManager.activeProfile.title}) ---")
+                log("--- Чтение ошибок и стоп-кадра (${elmManager.activeProfile.title}) ---")
                 if (elmManager.isStandardObd) {
                     val resp = elmManager.sendFast("03", 800)
                     log("OBD2 Mode 03 -> $resp")
                     return@execute
                 }
 
-                val resp = elmManager.sendKwp("17FF00", 800).replace(" ", "").uppercase()
+                val resp = elmManager.sendKwp("17FF00", 900).replace(" ", "").uppercase()
+                val lines = RenaultDiagnosticsData.parseDtcResponse(resp, "ENGINE")
+                lines.forEach { log(it) }
+
                 val idx = resp.indexOf("57")
                 if (idx != -1 && resp.length >= idx + 4) {
                     val count = resp.substring(idx + 2, idx + 4).toIntOrNull(16) ?: 0
-                    if (count == 0) {
-                        log("Ошибок в памяти ЭБУ не обнаружено.")
-                    } else {
-                        log("Найдено ошибок: $count")
-                        var pos = idx + 4
-                        for (i in 0 until count) {
-                            if (resp.length >= pos + 6) {
-                                val code = resp.substring(pos, pos + 4)
-                                val stHex = resp.substring(pos + 4, pos + 6)
-                                val stByte = stHex.toIntOrNull(16) ?: 0
-                                val desc = RenaultDecoder.dtcDict[code] ?: "Код Renault ($code)"
-                                val flag = RenaultDecoder.decodeStatus(stByte)
-                                log("• $code [$stHex]: $desc ($flag)")
-                                pos += 6
-                            }
+                    var pos = idx + 4
+                    for (i in 0 until count) {
+                        if (resp.length >= pos + 6) {
+                            val code = resp.substring(pos, pos + 4)
+                            Thread.sleep(60)
+                            val ff = RenaultDiagnosticsData.readFreezeFrame(elmManager, code)
+                            log("   ↳ $ff")
+                            pos += 6
                         }
                     }
-                } else {
-                    log("Ответ по ошибкам: $resp")
                 }
             } finally {
                 isBusy = false
@@ -459,20 +485,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun confirmClearDtc() {
         AlertDialog.Builder(this)
-            .setTitle("Сброс ошибок")
-            .setMessage("Очистить память неисправностей ЭБУ?")
-            .setPositiveButton("Да, сбросить") { _, _ ->
+            .setTitle("Сброс ошибок ЭБУ")
+            .setMessage("Очистить сохраненные ошибки из памяти ЭБУ?")
+            .setPositiveButton("Сбросить") { _, _ ->
                 if (isLive) toggleLive()
                 executor.execute {
                     isBusy = true
                     try {
-                        val resp = if (elmManager.isStandardObd) elmManager.sendFast("04", 800)
-                        else elmManager.sendKwp("14FF00", 800)
-                        if (resp.replace(" ", "").contains("54") || resp.contains("44")) {
-                            log("УСПЕХ: Память ошибок очищена!")
-                        } else {
-                            log("Ответ на сброс: $resp")
-                        }
+                        val resp = if (elmManager.isStandardObd) elmManager.sendFast("04", 1000)
+                        else elmManager.sendKwp("14FF00", 1000)
+                        log("Сброс ошибок -> $resp")
                     } finally {
                         isBusy = false
                     }
@@ -480,32 +502,36 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton("Отмена", null)
             .show()
-    }
-
-    private fun runUniversalDiscovery() {
+    }    private fun runUniversalDiscovery() {
         if (isLive) toggleLive()
         if (!elmManager.isConnected || isBusy) return
         isBusy = true
         btnScanNew.isEnabled = false
+        showWaitCountdown("Скан", 15)
 
         executor.execute {
             try {
                 log("\n=== СКАН НОВОГО АВТО (${elmManager.activeProfile.title}) ===")
                 if (elmManager.isStandardObd) {
-                    for (pid in listOf("0100", "0105", "010B", "010C", "010D", "010F", "0110")) {
-                        val r = elmManager.sendFast(pid, 300)
+                    for (pid in listOf("0100", "0105", "010B", "010C", "010D", "010F", "0110", "0111", "0142")) {
+                        val r = elmManager.sendFast(pid, 350)
                         if (r.contains("41")) log("[OBD] $pid -> $r")
                     }
                 } else {
-                    elmManager.sendKwp(elmManager.activeSessionCmd, 500)
-                    val ranges = (0x01..0x25).toList() + (0x80..0xBF).toList()
+                    elmManager.sendKwp(elmManager.activeSessionCmd, 600)
+                    Thread.sleep(60)
+                    elmManager.sendFast("ATSH 82 ${elmManager.ecuAddr} F1", 200)
+                    Thread.sleep(50)
+
+                    val ranges = (0x01..0x3F).toList() + (0x80..0xDF).toList()
                     for (pid in ranges) {
                         if (!elmManager.isConnected) break
                         val hexPid = String.format("%02X", pid)
-                        val clean = elmManager.sendKwp("21$hexPid", 260).replace(" ", "").uppercase()
+                        val clean = elmManager.sendFast("21$hexPid", 380).replace(" ", "").uppercase()
                         if (clean.contains("61$hexPid")) {
                             log("[KWP] 21$hexPid -> $clean")
                         }
+                        Thread.sleep(30)
                     }
                 }
                 log("=== СКАН ЗАВЕРШЕН (нажмите на лог для копирования) ===")
@@ -518,24 +544,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun copyLogToClipboard() {
-        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val clip = ClipData.newPlainText("ScenicDiagLog", tvLog.text.toString())
-        clipboard.setPrimaryClip(clip)
-        Toast.makeText(this, "Лог скопирован в буфер обмена!", Toast.LENGTH_SHORT).show()
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("ScenicDiagLog", tvLog.text.toString()))
+        Toast.makeText(this, "Лог скопирован в буфер!", Toast.LENGTH_SHORT).show()
     }
 
     private fun log(msg: String) {
         mainHandler.post {
             tvLog.append("$msg\n")
-            scrollLog.post { scrollLog.fullScroll(ScrollView.FOCUS_DOWN) }
+            scrollLog.post { scrollLog.fullScroll(View.FOCUS_DOWN) }
         }
     }
 
     override fun onDestroy() {
         super.onDestroy()
         isLive = false
-        isBusy = false
-        executor.execute { elmManager.disconnect() }
+        elmManager.disconnect()
         executor.shutdown()
     }
 }
